@@ -9,6 +9,21 @@
     dest: "{{ evpn_ndr_script_dest }}"
     mode: "0755"
 
+# The escalation prompt on the TRex VM occasionally does not answer in time
+# (Ansible aborts with "Timeout (32s) waiting for privilege escalation prompt")
+# while the VM is busy with the TRex load. Check the escalation path first with a
+# trivial command, so a slow prompt is retried here cheaply instead of failing
+# the whole run after the long binary search task.
+- name: EVPN NDR | check that sudo answers on the TRex VM
+  ansible.builtin.command: sudo -n true
+  become: false
+  changed_when: false
+  register: evpn_ndr_sudo
+  retries: 10
+  delay: 15
+  until: evpn_ndr_sudo.rc | default(1) == 0
+  ignore_errors: true
+
 - name: EVPN NDR | run the strict zero-loss binary search
   # The runner emits a parse-compatible line: "EVPN_NDR tx_pps rx_pps <pps>,".
   # ignore_errors so we still collect the partial log on a crash, mirroring the
@@ -36,11 +51,18 @@
     EVPN_COMPUTE_VTEP_IP: "{{ evpn_compute_vtep_ip | default('') }}"
   changed_when: true
   register: evpn_ndr_output
+  # Retry only when the failure is the escalation prompt itself; a runner that
+  # really failed must not be repeated (the search takes minutes).
+  retries: 4
+  delay: 20
+  until: >-
+    evpn_ndr_output.msg is not defined or
+    'privilege escalation' not in (evpn_ndr_output.msg | default(''))
   ignore_errors: true
 
 - name: EVPN NDR | save result to the run log
   ansible.builtin.copy:
-    content: "{{ evpn_ndr_output.stdout }}\n"
+    content: "{{ evpn_ndr_output.stdout | default('') }}\n"
     dest: "{{ evpn_binary_search_run_log }}"
     mode: "0644"
 
@@ -50,7 +72,7 @@
 # multiplier is x1 when dut_type == 'evpn' (x2 only for the 2-port dpdk/sriov NDR).
 - name: EVPN NDR | publish result as binary_perf_log on the undercloud
   ansible.builtin.copy:
-    content: "{{ evpn_ndr_output.stdout }}\n"
+    content: "{{ evpn_ndr_output.stdout | default('') }}\n"
     dest: "{{ binary_perf_log }}"
     mode: "0644"
   delegate_to: "{{ groups['undercloud'] | first }}"
