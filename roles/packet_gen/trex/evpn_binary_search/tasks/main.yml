@@ -65,7 +65,18 @@
   ansible.builtin.debug:
     msg: "{{ evpn_ndr_output.stdout_lines | default([]) }}"
 
+- name: EVPN NDR | read the NDR value from the runner output
+  ansible.builtin.set_fact:
+    evpn_ndr_pps: >-
+      {{ ((evpn_ndr_output.stdout | default(''))
+          | regex_search('EVPN_NDR[^\n]*?([0-9]+),?\s*$', '\1', multiline=True)
+          | default([], true) | first | default('0', true)) | int }}
+
+# rc is 0 even when the runner finds no passing rate (it prints "EVPN_NDR ... 0,"),
+# so a zero result has to fail here too: a green job with 0 pps hides a dead dataplane.
 - name: EVPN NDR | fail if the runner did not succeed
   ansible.builtin.fail:
-    msg: "EVPN VXLAN NDR runner failed (rc={{ evpn_ndr_output.rc | default('n/a') }})"
-  when: evpn_ndr_output.rc | default(1) != 0
+    msg: >-
+      EVPN VXLAN NDR runner failed (rc={{ evpn_ndr_output.rc | default('n/a') }},
+      ndr={{ evpn_ndr_pps }} pps)
+  when: evpn_ndr_output.rc | default(1) != 0 or (evpn_ndr_pps | default(0) | int) == 0
